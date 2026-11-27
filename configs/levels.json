@@ -1,0 +1,7 @@
+{
+  "low": 4,
+  "medium": 9,
+  "busy": 11,
+  "heavy": 13,
+  "extreme": 16
+}

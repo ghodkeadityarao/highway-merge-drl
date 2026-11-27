@@ -1,0 +1,11 @@
+gymnasium>=1.0
+highway-env>=1.10
+stable-baselines3>=2.4
+torch
+numpy
+pandas
+matplotlib
+imageio
+gradio
+pytest
+pillow

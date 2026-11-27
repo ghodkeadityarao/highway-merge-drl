@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+
+# big or regenerable
+runs/
+logs/
+logs_*.txt
+live_cache/
+results/videos/
+results/*_parts/
+results/*_OLD_*/
+results/episodes_*_OLD_*.csv
