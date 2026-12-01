@@ -17,6 +17,9 @@ from pathlib import Path
 # makes frames come out black, so only use it when there is no display.
 if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+# The app's text and story scenarios describe the v2 study, so show v2 results by default. Without
+# this, a fresh clone (no runs/v2, which is gitignored) would fall back to the original study's results.
+os.environ.setdefault("MERGE_RL_RUN", "v2")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import gradio as gr  # noqa: E402
@@ -125,11 +128,21 @@ def simulate(method, seed, density, shield_choice, scenario_seed, speed):
            "tau": tau, "scenario_seed": int(scenario_seed), "speed": float(speed), "title": title,
            "out_dir": str(LIVE_DIR)}
     context = appdata.eval_context(SUMMARY, method, density, tau)
-    yield shown(None), "", "*Simulating and rendering the video (a few seconds)...*"
+    bar = appdata.ProgressView()
+
+    def progress():
+        # the bar takes the place of the video; without ffmpeg (image viewer) it is text under it
+        return (bar.html(), "", "") if USE_VIDEO else (None, "", bar.markdown())
+
+    yield progress()
+    last = time.time()
     try:
-        for item in worker.run(job):
-            if "status" in item:
-                yield shown(None), "", f"*{item['status']}*"
+        for item in worker.run(job, tick=0.25):
+            if "clip" not in item:
+                bar.update(item)
+                if time.time() - last >= 0.2:       # about five refreshes a second is enough
+                    last = time.time()
+                    yield progress()
             else:
                 # Start the video, then reveal each decision when its step starts in the video and
                 # the outcome when the motion ends, so nothing is spoiled before it happens.
@@ -255,7 +268,7 @@ def main():
     p.add_argument("--port", type=int, default=7860)
     args = p.parse_args()
     if not available_models():
-        print("Warning: no trained models found (runs/final/models or app_models). "
+        print(f"Warning: no trained models found (runs/{RUN_NAME}/models or app_models). "
               "Only the random and IDM/MOBIL drivers will work.")
     LIVE_DIR.mkdir(exist_ok=True)
     get_worker().warm_up()      # load models and build the road now, so the first click is quick

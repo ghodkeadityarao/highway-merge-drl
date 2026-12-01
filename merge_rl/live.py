@@ -1,7 +1,130 @@
 """Helpers for the live simulator: play an episode and render it as one smooth clip."""
+import threading
+import time
 
 from .rollout import iter_episode
 from .shield import ACTION_NAMES
+
+# --------------------------------------------------------------------------------------
+# Progress and time-left estimate while a clip is made
+# --------------------------------------------------------------------------------------
+# The merge road ends after at most 17 decisions (every v2 evaluation episode took 1-17 steps), so
+# until the episode is over we plan for 17. A crash ends it sooner and the estimate drops.
+STEPS_EXPECTED = 17
+# Seconds per unit before anything has been measured: "setup" per clip, "step" per decision,
+# "draw" per video frame, "mp4"/"webp" per frame written. The launch warm-up replaces these with
+# values measured on the machine the app runs on.
+DEFAULT_RATES = {"setup": 0.5, "step": 0.15, "draw": 0.012, "mp4": 0.004, "webp": 0.022}
+
+
+class ClipProgress:
+    """Tracks the stages of making one clip (setup, simulate, scene, draw, encode) and estimates
+    the time left. Estimates use rates measured on earlier clips and, within a stage, that
+    stage's own pace so far. Each update is sent as {"progress": {"label", "left", "elapsed"}}
+    to emit(), at most every `every` seconds (always on a stage change)."""
+
+    def __init__(self, rates=None, speed=1.0, fps=25, encoder="mp4", emit=None, clock=time.monotonic, every=0.2):
+        self.rates = dict(DEFAULT_RATES, **(rates or {}))
+        self.speed, self.fps, self.encoder = max(float(speed), 1e-3), fps, encoder
+        self.emit, self.clock, self.every = emit, clock, every
+        self.t0 = self.since = clock()
+        self.name, self.steps, self.done, self.total = None, 0, 0, None
+        self.measured = {}            # rates measured on this clip, same keys as DEFAULT_RATES
+        self._last = None
+        self._lock = threading.Lock()  # frames are reported from several drawing threads
+
+    # -- events ------------------------------------------------------------------------
+    def stage(self, name, total=None):
+        with self._lock:
+            now = self.clock()
+            self._close(now)
+            self.name, self.since, self.done, self.total = name, now, 0, total
+            self._send(now, force=True)
+
+    def step(self, n):
+        """n decisions simulated so far."""
+        with self._lock:
+            self.steps = n
+            self._send(self.clock())
+
+    def frame(self, done, total):
+        """done of total frames drawn (or written) in the current stage."""
+        with self._lock:
+            self.done, self.total = done, total
+            self._send(self.clock())
+
+    def finish(self):
+        """End the last stage; returns the rates measured on this clip."""
+        with self._lock:
+            self._close(self.clock())
+            self.name = None
+        return self.measured
+
+    # -- estimate ----------------------------------------------------------------------
+    def frames_for(self, steps):
+        """Video frames for an episode of `steps` decisions (one decision per simulated second)."""
+        return int(steps * self.fps / self.speed) + 2
+
+    def left(self, now=None):
+        """Estimated seconds until the clip is saved."""
+        now = self.clock() if now is None else now
+        r, spent, name = self.rates, now - self.since, self.name
+        enc = r[self.encoder]
+        if name in (None, "setup", "simulate"):
+            steps = max(STEPS_EXPECTED, self.steps + 1)
+            after = self.frames_for(steps) * (r["draw"] + enc)
+            if name == "simulate":
+                return (steps - self.steps) * r["step"] + after
+            return max(r["setup"] - spent, 0.0) + steps * r["step"] + after
+        n = self.total or self.frames_for(self.steps)
+        if name == "scene":
+            return n * (r["draw"] + enc)
+        pace = spent / self.done if self.done >= 20 else None
+        if name == "draw":
+            return (n - self.done) * (pace or r["draw"]) + n * enc
+        if name == "encode":
+            return (n - self.done) * pace if pace else max(n * enc - spent, 0.0)
+        return 0.0
+
+    def label(self):
+        name = self.name
+        if name == "setup":
+            return "Loading the driver and the traffic"
+        if name == "simulate":
+            return f"Simulating the episode: decision {self.steps}" if self.steps else "Simulating the episode"
+        if name == "scene":
+            return "Preparing the road"
+        if name == "draw":
+            return f"Drawing the video: frame {self.done} of {self.total}" if self.total else "Drawing the video"
+        if name == "encode":
+            return "Saving the video"
+        return "Finishing"
+
+    # -- internals -----------------------------------------------------------------------
+    def _close(self, now):
+        spent = now - self.since
+        if self.name == "setup":
+            self.measured["setup"] = spent
+        elif self.name == "simulate" and self.steps:
+            self.measured["step"] = spent / self.steps
+        elif self.name == "draw" and self.total:
+            self.measured["draw"] = spent / self.total
+        elif self.name == "encode" and self.total:
+            self.measured[self.encoder] = spent / self.total
+
+    def _send(self, now, force=False):
+        if self.emit is None or (not force and self._last is not None and now - self._last < self.every):
+            return
+        self._last = now
+        self.emit({"progress": {"label": self.label(), "left": self.left(now), "elapsed": now - self.t0}})
+
+
+def learn_rates(old, measured, weight=0.5):
+    """Blend rates measured on the latest clip into the running estimate."""
+    out = dict(old or {})
+    for key, value in measured.items():
+        out[key] = value if key not in out else (1 - weight) * out[key] + weight * value
+    return out
 
 
 class FrameCollector:
@@ -44,18 +167,22 @@ def describe_step(ev):
     return f"step {ev['step']:2d} | speed {ev['speed']:4.1f} m/s | {move}"
 
 
-def render_episode(env, policy, episode_seed, shield=None, title="", speed=1.0, out_dir=".", name="episode"):
+def render_episode(env, policy, episode_seed, shield=None, title="", speed=1.0, out_dir=".", name="episode",
+                   progress=None):
     """Play one episode and render it as a single smooth clip.
 
     Vehicle poses are recorded on every simulation sub-step, the episode is played to the end
     first, and the clip is drawn from the recorded poses (see visual.py). Returns
     (clip_path, log_lines, EpisodeResult, reveal) where reveal holds the
     video time (seconds) at which each step starts and at which the motion ends.
+    progress: an optional ClipProgress that is told about every stage, step and frame.
     """
     from pathlib import Path
 
     from . import visual as V
 
+    prog = progress or ClipProgress(speed=speed)
+    prog.stage("simulate")
     rec, log, result = V.Recorder(env), [], None
     for ev in iter_episode(env, policy, episode_seed, shield=shield):
         if ev["event"] == "reset":
@@ -63,8 +190,10 @@ def render_episode(env, policy, episode_seed, shield=None, title="", speed=1.0, 
         elif ev["event"] == "step":
             rec.mark(ev)
             log.append(describe_step(ev))
+            prog.step(ev["step"])
         else:
             result = ev["result"]
+    prog.stage("scene")
     scene = V.get_scene(rec.geometry, title)
     if result.crashed:
         kind = result.collision_type.replace("_", " ") or "collision"
@@ -73,10 +202,13 @@ def render_episode(env, policy, episode_seed, shield=None, title="", speed=1.0, 
         banner = ("MERGED SAFELY  -  reached the end of the road", (28, 138, 84))
     else:
         banner = ("TIME LIMIT", (90, 98, 110))
-    frames, durations = V.render_clip(scene, rec.frames, rec.marks, rec.sim_hz(), speed, banner)
+    prog.stage("draw")
+    frames, durations = V.render_clip(scene, rec.frames, rec.marks, rec.sim_hz(), speed, banner, on_frame=prog.frame)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    path = V.save_clip(frames, durations, out / f"{name}.webp")
+    prog.stage("encode", total=len(frames))
+    path = V.save_clip(frames, durations, out / f"{name}.webp", on_frame=prog.frame)
+    prog.finish()
     hz = rec.sim_hz() * float(speed)
     starts = [0] + [m[0] for m in rec.marks[:-1]]
     reveal = {"step_times": [i / hz for i in starts], "end": (len(rec.frames) - 1) / hz}
@@ -88,7 +220,6 @@ def render_episode(env, policy, episode_seed, shield=None, title="", speed=1.0, 
 # responsive and a crash in the simulator cannot take the app down.
 # --------------------------------------------------------------------------------------
 import multiprocessing as mp
-import threading
 
 _DONE = "__done__"
 
@@ -102,7 +233,13 @@ def _clean(folder, keep=25):
             pass
 
 
-def _play_job(job, cache):
+def _new_progress(cache, speed, emit=None):
+    from . import visual as V
+    return ClipProgress(cache.get("rates"), speed=speed, fps=V.FPS, encoder=V.clip_format(), emit=emit)
+
+
+def _play_job(job, cache, emit=None):
+    """Make one clip. Progress updates go straight to emit() while the clip is being made."""
     import uuid
     from pathlib import Path
 
@@ -110,8 +247,6 @@ def _play_job(job, cache):
     from .envs import make_env
     from .registry import load_policy
     from .shield import TTCShield
-
-    import time
 
     ckey = (job["method"], job["seed"], job["density"], job["tau"], job["scenario_seed"], job.get("speed", 1.0))
     clips = cache.setdefault("clips", {})
@@ -121,17 +256,18 @@ def _play_job(job, cache):
         yield dict(hit)
         return
     t0 = time.time()
-    yield {"status": "Simulating the episode..."}
+    prog = _new_progress(cache, job.get("speed", 1.0), emit)
+    prog.stage("setup")
     env = make_env(C.load_levels()[job["density"]])
     try:
         key = (job["method"], job["seed"])
         if key not in cache:
             cache[key] = load_policy(*key)
         shield = TTCShield(job["tau"]) if job["tau"] else None
-        yield {"status": "Rendering the video..."}
         path, log, result, reveal = render_episode(env, cache[key], job["scenario_seed"], shield, title=job.get("title", ""),
                                            speed=job.get("speed", 1.0), out_dir=job["out_dir"],
-                                           name=f"run_{uuid.uuid4().hex[:10]}")
+                                           name=f"run_{uuid.uuid4().hex[:10]}", progress=prog)
+        cache["rates"] = learn_rates(cache.get("rates"), prog.measured)
         _clean(Path(job["out_dir"]))
         print(f"[sim] {job['method']} on {job['density']}: simulated and rendered in {time.time() - t0:.1f} s", flush=True)
         clips[ckey] = {"clip": path, "log": log, "result": result, "reveal": reveal}
@@ -160,7 +296,10 @@ def _warm_job(cache):
     tmp = tempfile.mkdtemp(prefix="merge_warm_")
     env = make_env(C.load_levels()["medium"])
     try:
-        render_episode(env, load_policy("idm_mobil"), 0, None, speed=3.0, out_dir=tmp, name="warm")
+        # the throwaway clip also measures this machine's speed for the first time-left estimate
+        prog = _new_progress(cache, 3.0)
+        render_episode(env, load_policy("idm_mobil"), 0, None, speed=3.0, out_dir=tmp, name="warm", progress=prog)
+        cache["rates"] = learn_rates(cache.get("rates"), prog.measured, weight=1.0)
     finally:
         env.close()
         shutil.rmtree(tmp, ignore_errors=True)
@@ -174,7 +313,7 @@ def _worker_main(in_q, out_q):
         if job is None:
             return
         try:
-            for item in (_warm_job(cache) if job.get("warmup") else _play_job(job, cache)):
+            for item in (_warm_job(cache) if job.get("warmup") else _play_job(job, cache, emit=out_q.put)):
                 out_q.put(item)
         except Exception as exc:  # report to the app instead of dying silently
             out_q.put({"error": repr(exc)})
@@ -204,21 +343,33 @@ class RenderWorker:
                 pass          # a failed warm-up only means the first click is slower
         threading.Thread(target=go, daemon=True).start()
 
-    def run(self, job, timeout=240):
-        """Yields dicts: {"status": text}, then {"clip", "log", "result"}. Raises RuntimeError on failure."""
-        with self._lock:
+    def run(self, job, timeout=240, tick=None):
+        """Yields dicts: {"progress": {...}} while the clip is made, then {"clip", "log", "result", "reveal"}.
+        With tick=seconds it also yields {"tick": True} at that interval while it waits (with
+        "waiting": True while another job, such as the launch warm-up, still has the process), so
+        the caller can keep a progress display moving. Raises RuntimeError on failure."""
+        while not self._lock.acquire(timeout=tick if tick else -1):
+            yield {"tick": True, "waiting": True}
+        try:
             if self._proc is None or not self._proc.is_alive():
                 self._start()
             self._in.put(job)
+            last = time.monotonic()
             while True:
                 try:
-                    item = self._out.get(timeout=timeout)
+                    item = self._out.get(timeout=tick or timeout)
                 except Exception:
+                    if tick and time.monotonic() - last < timeout:
+                        yield {"tick": True}
+                        continue
                     self._proc.terminate()
                     self._proc = None
                     raise RuntimeError("the simulation process stopped responding")
+                last = time.monotonic()
                 if isinstance(item, str):  # the _DONE marker
                     return
                 if "error" in item:
                     raise RuntimeError(item["error"])
                 yield item
+        finally:
+            self._lock.release()

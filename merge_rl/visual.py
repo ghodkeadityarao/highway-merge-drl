@@ -387,8 +387,10 @@ def _blend(fa, fb, a):
     return out
 
 
-def render_clip(scene, frames, marks, sim_hz, speed=1.0, banner=None, action_names=None):
-    """Return (list of PIL frames, list of durations in ms)."""
+def render_clip(scene, frames, marks, sim_hz, speed=1.0, banner=None, action_names=None, on_frame=None):
+    """Return (list of PIL frames, list of durations in ms).
+
+    on_frame(done, total), if given, is called after each frame is drawn (from the drawing threads)."""
     from .shield import ACTION_NAMES
     names = action_names or ACTION_NAMES
     ends = [m[0] for m in marks]
@@ -414,14 +416,29 @@ def render_clip(scene, frames, marks, sim_hz, speed=1.0, banner=None, action_nam
     for poses, _h, _b in jobs:       # fix every car's colour before drawing in threads
         for v in poses:
             scene.color_for(v[0])
+    import threading
     from concurrent.futures import ThreadPoolExecutor
+    total = len(jobs) + (1 if banner is not None else 0)
+    done, lock = [0], threading.Lock()
+
+    def draw(job):
+        img = scene.draw_frame(*job)
+        if on_frame is not None:
+            with lock:
+                done[0] += 1
+                n = done[0]
+            on_frame(n, total)
+        return img
+
     with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
-        out = list(pool.map(lambda j: scene.draw_frame(*j), jobs))
+        out = list(pool.map(draw, jobs))
     durations = [int(round(1000.0 / FPS))] * len(out)
     hud = jobs[-1][1]
     if banner is not None:
         out.append(scene.draw_frame(frames[-1], hud, True, banner))
         durations.append(2200)
+        if on_frame is not None:
+            on_frame(total, total)
     else:
         durations[-1] = 1500
     return out, durations
@@ -446,8 +463,9 @@ def ffmpeg_exe():
         return shutil.which("ffmpeg")
 
 
-def _save_mp4(frames, durations, path):
-    """H.264 video, about three times faster to write than an animated WebP and much smaller."""
+def _save_mp4(frames, durations, path, on_frame=None):
+    """H.264 video, about three times faster to write than an animated WebP and much smaller.
+    on_frame(done, total), if given, is called after each frame is written."""
     import subprocess
     exe = ffmpeg_exe()
     step = 1000.0 / FPS
@@ -457,10 +475,12 @@ def _save_mp4(frames, durations, path):
            "-pix_fmt", "yuv420p", "-movflags", "+faststart", path]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
-        for fr, d in zip(frames, durations):
+        for i, (fr, d) in enumerate(zip(frames, durations)):
             raw = fr.convert("RGB").tobytes()
             for _ in range(max(1, int(round(d / step)))):      # the banner frame is held for 1.5-2 s
                 proc.stdin.write(raw)
+            if on_frame is not None:
+                on_frame(i + 1, len(frames))
         proc.stdin.close()
     except Exception:
         proc.kill()
@@ -470,13 +490,18 @@ def _save_mp4(frames, durations, path):
     return path
 
 
-def save_clip(frames, durations, path):
+def clip_format(size=(W, H)):
+    """'mp4' if save_clip will write an H.264 video for frames of this size, else 'webp'."""
+    return "mp4" if ffmpeg_exe() and size[0] % 2 == 0 and size[1] % 2 == 0 else "webp"
+
+
+def save_clip(frames, durations, path, on_frame=None):
     """Write the clip: an H.264 .mp4 if ffmpeg is available, else an animated WebP (full colour),
-    else a GIF."""
+    else a GIF. on_frame(done, total) reports progress (mp4 only; WebP is written in one call)."""
     path = str(path)
-    if ffmpeg_exe() and frames[0].size[0] % 2 == 0 and frames[0].size[1] % 2 == 0:
+    if clip_format(frames[0].size) == "mp4":
         try:
-            return _save_mp4(frames, durations, os.path.splitext(path)[0] + ".mp4")
+            return _save_mp4(frames, durations, os.path.splitext(path)[0] + ".mp4", on_frame)
         except Exception:
             pass
     try:

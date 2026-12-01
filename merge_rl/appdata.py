@@ -1,5 +1,9 @@
 """Everything the app shows that does not need Gradio: story scenarios, evaluation context,
-the density-curve figure and the findings text. Kept separate so it can be tested."""
+the density-curve figure, the findings text and the progress bar. Kept separate so it can be tested."""
+import html as _html
+import math
+import time
+
 import pandas as pd
 
 from . import config as C
@@ -202,3 +206,76 @@ def sweep_image(path, methods):
     img = np.asarray(fig.canvas.buffer_rgba())[:, :, :3].copy()
     plt.close(fig)
     return img
+
+
+# --------------------------------------------------------------------------------------
+# Progress bar while a clip is simulated and rendered
+# --------------------------------------------------------------------------------------
+PROGRESS_HINT = "Longer episodes and slower playback take longer to render."
+
+
+class ProgressView:
+    """What the app shows while a clip is being made: the current stage, a bar and the time left.
+
+    Feed it the worker's items with update(). Between updates the time left keeps counting down
+    from the last estimate, and the bar never moves backwards."""
+
+    def __init__(self, clock=time.time):
+        self.clock = clock
+        self.t0 = clock()
+        self.label = "Starting the simulator"
+        self.left, self.at = None, self.t0      # last estimate of the time left, and when it came
+        self.frac = 0.0
+
+    def update(self, item):
+        if "progress" in item:
+            p = item["progress"]
+            self.label, self.left, self.at = p["label"], max(float(p["left"]), 0.0), self.clock()
+        elif item.get("waiting"):
+            self.label = "Waiting for the simulator to be ready"
+
+    def state(self):
+        """(seconds elapsed, seconds left or None, fraction done)."""
+        now = self.clock()
+        elapsed = now - self.t0
+        left = None if self.left is None else max(self.left - (now - self.at), 0.0)
+        if left is not None and elapsed + left > 0:
+            self.frac = max(self.frac, min(elapsed / (elapsed + left), 0.99))
+        return elapsed, left, self.frac
+
+    @staticmethod
+    def eta_text(left):
+        if left is None:
+            return "estimating the time..."
+        if left < 1:
+            return "almost done"
+        s = math.ceil(left)
+        return f"about {s} s left" if s < 60 else f"about {s // 60} min {s % 60:02d} s left"
+
+    def html(self):
+        """A card the size of the video (1280x360), so the layout does not jump when it appears."""
+        elapsed, left, frac = self.state()
+        pct = int(frac * 100)
+        label, eta = _html.escape(self.label), self.eta_text(left)
+        return (
+            '<div style="aspect-ratio:1280/360;width:100%;box-sizing:border-box;display:flex;align-items:center;'
+            'justify-content:center;padding:0 8%;border-radius:8px;'
+            'border:1px solid var(--border-color-primary,#d1d5db);background:var(--block-background-fill,#f9fafb);'
+            'color:var(--body-text-color,#111827)">'
+            '<div style="width:100%">'
+            '<div style="display:flex;justify-content:space-between;gap:12px;margin-bottom:10px;font-size:.95rem">'
+            f'<span style="font-weight:600">{label}</span><span style="white-space:nowrap">{eta}</span></div>'
+            '<div style="height:12px;border-radius:999px;overflow:hidden;background:var(--border-color-primary,#e5e7eb)">'
+            f'<div style="height:100%;width:{pct}%;border-radius:999px;background:var(--color-accent,#f97316);'
+            'transition:width .25s linear"></div></div>'
+            '<div style="display:flex;justify-content:space-between;gap:12px;margin-top:8px;font-size:.8rem;'
+            'color:var(--body-text-color-subdued,#6b7280)">'
+            f'<span>{pct}% &middot; {elapsed:.0f} s elapsed</span><span>{PROGRESS_HINT}</span></div>'
+            '</div></div>')
+
+    def markdown(self, width=24):
+        """Plain-text version for the image viewer used when ffmpeg is missing."""
+        elapsed, left, frac = self.state()
+        k = int(frac * width)
+        return (f"**{self.label}** &middot; {self.eta_text(left)}\n\n"
+                f"`{'█' * k}{'░' * (width - k)}` {int(frac * 100)}% &middot; {elapsed:.0f} s elapsed")

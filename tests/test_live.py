@@ -125,3 +125,79 @@ def test_mp4_clip_has_the_right_length(tmp_path):
     n, secs = imageio_ffmpeg.count_frames_and_secs(str(path))
     # motion (reveal["end"] seconds) plus the banner frame held for 2.2 s
     assert abs(secs - (reveal["end"] + 2.2)) < 0.3
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_progress_estimate_counts_down_and_learns_rates():
+    from merge_rl.live import STEPS_EXPECTED, ClipProgress, learn_rates
+    clock, sent = FakeClock(), []
+    rates = {"setup": 1.0, "step": 0.1, "draw": 0.01, "mp4": 0.005}
+    p = ClipProgress(rates, speed=1.0, fps=25, encoder="mp4", emit=sent.append, clock=clock, every=0)
+    assert p.frames_for(STEPS_EXPECTED) == 17 * 25 + 2
+    p.stage("setup")
+    planned = 1.0 + 17 * 0.1 + 427 * 0.015      # setup + 17 decisions + 427 frames drawn and written
+    assert sent[-1]["progress"]["left"] == pytest.approx(planned)
+    clock.t = 1.0
+    p.stage("simulate")
+    for s in range(1, 7):                        # the episode ends (a crash) after 6 decisions
+        clock.t += 0.2
+        p.step(s)
+    assert "decision 6" in sent[-1]["progress"]["label"]
+    p.stage("scene")
+    n = p.frames_for(6)
+    assert sent[-1]["progress"]["left"] == pytest.approx(n * 0.015)   # the early end shortens the estimate
+    p.stage("draw")
+    lefts = []
+    for i in range(1, n + 1):                    # drawing runs at 0.02 s/frame, twice the expected pace
+        clock.t += 0.02
+        p.frame(i, n)
+        lefts.append(sent[-1]["progress"]["left"])
+    assert lefts[20] == pytest.approx((n - 21) * 0.02 + n * 0.005)   # own pace once 20 frames are done
+    assert all(a >= b - 1e-9 for a, b in zip(lefts[20:], lefts[21:]))
+    p.stage("encode", total=n)
+    for i in range(1, n + 1):
+        clock.t += 0.005
+        p.frame(i, n)
+    assert sent[-1]["progress"]["left"] == pytest.approx(0.0)
+    m = p.finish()
+    assert m["setup"] == pytest.approx(1.0) and m["step"] == pytest.approx(0.2)
+    assert m["draw"] == pytest.approx(0.02) and m["mp4"] == pytest.approx(0.005)
+    assert learn_rates({"step": 0.1}, {"step": 0.2, "draw": 0.02}) == pytest.approx({"step": 0.15, "draw": 0.02})
+
+
+def test_progress_updates_are_throttled():
+    from merge_rl.live import ClipProgress
+    clock, sent = FakeClock(), []
+    p = ClipProgress(emit=sent.append, clock=clock, every=0.2)
+    p.stage("draw")                               # a stage change is always sent
+    for i in range(1, 101):                       # 100 frames in 0.5 s
+        clock.t += 0.005
+        p.frame(i, 100)
+    assert 2 <= len(sent) <= 4
+
+
+def test_render_episode_reports_every_stage(tmp_path):
+    from merge_rl.live import ClipProgress
+    sent = []
+    prog = ClipProgress(speed=2.0, fps=V.FPS, encoder=V.clip_format(), emit=sent.append, every=0)
+    path, log, result, _ = render_episode(SimEnv(), policy_idle, 1, None, speed=2.0, out_dir=tmp_path,
+                                          name="p", progress=prog)
+    labels = [s["progress"]["label"] for s in sent]
+    stages = []
+    for label in labels:
+        stage = label.split(":")[0]
+        if not stages or stages[-1] != stage:
+            stages.append(stage)
+    assert stages == ["Simulating the episode", "Preparing the road", "Drawing the video", "Saving the video"]
+    assert any(label.endswith("decision 6") for label in labels)
+    last_draw = [label for label in labels if label.startswith("Drawing the video: frame")][-1]
+    done, total = last_draw.split("frame ")[1].split(" of ")
+    assert done == total and int(total) > 20                  # every frame was counted
+    assert {"step", "draw", prog.encoder} <= set(prog.measured)

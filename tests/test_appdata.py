@@ -26,3 +26,23 @@ def test_overview_html_has_all_cards():
     html = appdata.overview_html()
     assert html.count('class="rs-card"') == len(appdata.HYPOTHESES) + len(appdata.FINDINGS)
     assert "Half supported" in html and "<style>" in html
+
+
+def test_progress_view_counts_down_between_updates():
+    clock = [100.0]
+    v = appdata.ProgressView(clock=lambda: clock[0])
+    assert "estimating" in v.html() and "width:0%" in v.html()
+    clock[0] = 102.0
+    v.update({"progress": {"label": "Drawing the video: frame 10 of 400", "left": 8.0, "elapsed": 1.5}})
+    clock[0] = 104.0                      # no news for 2 s: 6 s left, 4 of 10 s done
+    elapsed, left, frac = v.state()
+    assert (elapsed, left) == (4.0, 6.0) and abs(frac - 0.4) < 1e-9
+    page = v.html()
+    assert "about 6 s left" in page and "width:40%" in page and "frame 10 of 400" in page
+    v.update({"progress": {"label": "Saving the video", "left": 30.0, "elapsed": 4.0}})
+    assert v.state()[2] == frac           # a larger estimate never moves the bar backwards
+    clock[0] = 140.0
+    assert v.state()[1] == 0.0 and "almost done" in v.html() and v.state()[2] <= 0.99
+    v.update({"tick": True, "waiting": True})
+    assert "Waiting" in v.markdown() and "█" in v.markdown()
+    assert appdata.ProgressView.eta_text(75) == "about 1 min 15 s left"
