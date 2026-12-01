@@ -85,11 +85,16 @@ def summary_md(res):
 _worker = None
 
 
-def simulate(method, seed, density, shield_choice, scenario_seed, speed):
+def get_worker():
     global _worker
     from merge_rl.live import RenderWorker
     if _worker is None:
         _worker = RenderWorker()
+    return _worker
+
+
+def simulate(method, seed, density, shield_choice, scenario_seed, speed):
+    worker = get_worker()
     tau = parse_tau(shield_choice)
     title = (f"{LABELS.get(method, method)}  |  {density} traffic ({C.vehicles_for(density)} cars)  |  "
              f"shield {'off' if tau is None else shield_choice}")
@@ -99,7 +104,7 @@ def simulate(method, seed, density, shield_choice, scenario_seed, speed):
     context = appdata.eval_context(SUMMARY, method, density, tau)
     yield None, "", "*Simulating and rendering the video (a few seconds)...*"
     try:
-        for item in _worker.run(job):
+        for item in worker.run(job):
             if "status" in item:
                 yield None, "", f"*{item['status']}*"
             else:
@@ -224,6 +229,7 @@ def main():
         print("Warning: no trained models found (runs/final/models or app_models). "
               "Only the random and IDM/MOBIL drivers will work.")
     LIVE_DIR.mkdir(exist_ok=True)
+    get_worker().warm_up()      # load models and build the road now, so the first click is quick
     build_app().queue().launch(server_name=args.host, server_port=args.port, share=args.share,
                                allowed_paths=[str(LIVE_DIR)])
 

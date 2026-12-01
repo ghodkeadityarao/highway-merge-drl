@@ -128,6 +128,33 @@ def _play_job(job, cache):
         env.close()
 
 
+def _warm_job(cache):
+    """Do the slow one-time work before anyone clicks: import the libraries, load every model
+    (seed 0), build the road background and play one short throwaway episode."""
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    from . import config as C
+    from .envs import make_env
+    from .registry import available_models, load_policy
+
+    for method, seeds in available_models().items():
+        key = (method, 0 if 0 in seeds else seeds[0])
+        try:
+            cache.setdefault(key, load_policy(*key))
+        except Exception:
+            pass
+    tmp = tempfile.mkdtemp(prefix="merge_warm_")
+    env = make_env(C.load_levels()["medium"])
+    try:
+        render_episode(env, load_policy("idm_mobil"), 0, None, speed=3.0, out_dir=tmp, name="warm")
+    finally:
+        env.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+    yield {"status": "ready"}
+
+
 def _worker_main(in_q, out_q):
     cache = {}
     while True:
@@ -135,7 +162,7 @@ def _worker_main(in_q, out_q):
         if job is None:
             return
         try:
-            for item in _play_job(job, cache):
+            for item in (_warm_job(cache) if job.get("warmup") else _play_job(job, cache)):
                 out_q.put(item)
         except Exception as exc:  # report to the app instead of dying silently
             out_q.put({"error": repr(exc)})
@@ -154,6 +181,16 @@ class RenderWorker:
         self._in, self._out = ctx.Queue(), ctx.Queue()
         self._proc = ctx.Process(target=_worker_main, args=(self._in, self._out), daemon=True)
         self._proc.start()
+
+    def warm_up(self):
+        """Start the helper process and do the one-time loading in the background."""
+        def go():
+            try:
+                for _ in self.run({"warmup": True}, timeout=600):
+                    pass
+            except Exception:
+                pass          # a failed warm-up only means the first click is slower
+        threading.Thread(target=go, daemon=True).start()
 
     def run(self, job, timeout=240):
         """Yields dicts: {"status": text}, then {"clip", "log", "result"}. Raises RuntimeError on failure."""
