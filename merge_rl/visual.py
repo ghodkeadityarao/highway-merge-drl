@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 W, H = 1280, 360          # output size in pixels
 SCALE = 12.0              # pixels per metre
 EGO_FRAC = 0.35           # where the ego car sits horizontally (fraction of the width)
-FPS = 30                  # playback frame rate
+FPS = 25                  # playback frame rate
 SS = 2                    # background supersampling
 CS = 4                    # car sprite supersampling
 
@@ -434,12 +434,54 @@ def bisect_idx(ends, frame_index):
     return min(bisect.bisect_left(ends, frame_index), len(ends) - 1)
 
 
+def ffmpeg_exe():
+    """Path of an ffmpeg program, or None. Set MERGE_RL_VIDEO=webp to skip video and use WebP."""
+    if os.environ.get("MERGE_RL_VIDEO", "").lower() == "webp":
+        return None
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        import shutil
+        return shutil.which("ffmpeg")
+
+
+def _save_mp4(frames, durations, path):
+    """H.264 video, about three times faster to write than an animated WebP and much smaller."""
+    import subprocess
+    exe = ffmpeg_exe()
+    step = 1000.0 / FPS
+    w, h = frames[0].size
+    cmd = [exe, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+           "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+           "-pix_fmt", "yuv420p", "-movflags", "+faststart", path]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        for fr, d in zip(frames, durations):
+            raw = fr.convert("RGB").tobytes()
+            for _ in range(max(1, int(round(d / step)))):      # the banner frame is held for 1.5-2 s
+                proc.stdin.write(raw)
+        proc.stdin.close()
+    except Exception:
+        proc.kill()
+        raise
+    if proc.wait() != 0:
+        raise RuntimeError("ffmpeg failed")
+    return path
+
+
 def save_clip(frames, durations, path):
-    """Write an animated WebP (full colour); fall back to a GIF if Pillow cannot write WebP."""
+    """Write the clip: an H.264 .mp4 if ffmpeg is available, else an animated WebP (full colour),
+    else a GIF."""
     path = str(path)
+    if ffmpeg_exe() and frames[0].size[0] % 2 == 0 and frames[0].size[1] % 2 == 0:
+        try:
+            return _save_mp4(frames, durations, os.path.splitext(path)[0] + ".mp4")
+        except Exception:
+            pass
     try:
         frames[0].save(path, save_all=True, append_images=frames[1:], duration=durations, loop=1,
-                       quality=75, method=0)
+                       quality=60, method=0)
         return path
     except Exception:
         path = os.path.splitext(path)[0] + ".gif"

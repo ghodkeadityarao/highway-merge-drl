@@ -60,7 +60,8 @@ def test_recorder_captures_every_substep():
     assert rec.geometry["lanes"] and rec.geometry["objects"]
 
 
-def test_render_episode_writes_a_clip(tmp_path):
+def test_render_episode_writes_a_clip(tmp_path, monkeypatch):
+    monkeypatch.setenv("MERGE_RL_VIDEO", "webp")
     path, log, result, reveal = render_episode(SimEnv(), policy_idle, 1, None, title="test", speed=2.0,
                                        out_dir=tmp_path, name="clip")
     assert Path(path).exists() and Path(path).stat().st_size > 1000
@@ -72,7 +73,8 @@ def test_render_episode_writes_a_clip(tmp_path):
         assert im.size == (V.W, V.H) and getattr(im, "n_frames", 1) > 20
 
 
-def test_clip_has_more_frames_when_slower(tmp_path):
+def test_clip_has_more_frames_when_slower(tmp_path, monkeypatch):
+    monkeypatch.setenv("MERGE_RL_VIDEO", "webp")
     n = {}
     for speed in (1.0, 0.5):
         path, _, _, _ = render_episode(SimEnv(), policy_idle, 1, None, speed=speed, out_dir=tmp_path, name=f"s{speed}")
@@ -112,3 +114,14 @@ def test_app_helpers():
     from merge_rl.metrics import EpisodeResult
     md = app.summary_md(EpisodeResult(1, 5.0, 12, True, False, False, 24.0, 1, 2, "front_end"))
     assert "Crashed" in md and "front end" in md
+
+
+def test_mp4_clip_has_the_right_length(tmp_path):
+    if V.ffmpeg_exe() is None:
+        pytest.skip("no ffmpeg")
+    path, _, result, reveal = render_episode(SimEnv(), policy_idle, 1, None, out_dir=tmp_path, name="v")
+    assert str(path).endswith(".mp4") and Path(path).stat().st_size > 1000
+    import imageio_ffmpeg
+    n, secs = imageio_ffmpeg.count_frames_and_secs(str(path))
+    # motion (reveal["end"] seconds) plus the banner frame held for 2.2 s
+    assert abs(secs - (reveal["end"] + 2.2)) < 0.3

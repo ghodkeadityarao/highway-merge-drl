@@ -94,7 +94,7 @@ _DONE = "__done__"
 
 
 def _clean(folder, keep=25):
-    files = sorted((f for f in folder.glob("*.*") if f.suffix in (".webp", ".gif")), key=lambda f: f.stat().st_mtime)
+    files = sorted((f for f in folder.glob("*.*") if f.suffix in (".webp", ".gif", ".mp4")), key=lambda f: f.stat().st_mtime)
     for f in files[:-keep]:
         try:
             f.unlink()
@@ -111,6 +111,16 @@ def _play_job(job, cache):
     from .registry import load_policy
     from .shield import TTCShield
 
+    import time
+
+    ckey = (job["method"], job["seed"], job["density"], job["tau"], job["scenario_seed"], job.get("speed", 1.0))
+    clips = cache.setdefault("clips", {})
+    hit = clips.get(ckey)
+    if hit is not None and Path(hit["clip"]).exists():     # same run as before: reuse the finished clip
+        print("[sim] reused an earlier clip", flush=True)
+        yield dict(hit)
+        return
+    t0 = time.time()
     yield {"status": "Simulating the episode..."}
     env = make_env(C.load_levels()[job["density"]])
     try:
@@ -123,7 +133,9 @@ def _play_job(job, cache):
                                            speed=job.get("speed", 1.0), out_dir=job["out_dir"],
                                            name=f"run_{uuid.uuid4().hex[:10]}")
         _clean(Path(job["out_dir"]))
-        yield {"clip": path, "log": log, "result": result, "reveal": reveal}
+        print(f"[sim] {job['method']} on {job['density']}: simulated and rendered in {time.time() - t0:.1f} s", flush=True)
+        clips[ckey] = {"clip": path, "log": log, "result": result, "reveal": reveal}
+        yield dict(clips[ckey])
     finally:
         env.close()
 

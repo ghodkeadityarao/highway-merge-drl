@@ -6,6 +6,7 @@ numpy
 pandas
 matplotlib
 imageio
+imageio-ffmpeg
 gradio
 pytest
 pillow

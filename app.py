@@ -82,6 +82,29 @@ def summary_md(res):
             f"| {res.length} | {res.ret:.1f} | {res.mean_speed:.1f} m/s | {res.lane_changes} | {res.interventions} |")
 
 
+USE_VIDEO = None            # set in build_app(): True = <video> player (mp4), False = image viewer
+
+
+def clip_html(path):
+    """The player for a finished clip. It plays once and stays on the last frame."""
+    import urllib.parse
+    stamp = int(time.time() * 1000)             # a new URL each time, so a replay always restarts
+    base = "/gradio_api/file=" if int(gr.__version__.split(".")[0]) >= 5 else "/file="
+    url = f"{base}{urllib.parse.quote(str(Path(path).resolve()))}?t={stamp}"
+    if str(path).endswith(".mp4"):
+        tag = f'<video src="{url}" autoplay muted playsinline style="width:100%;display:block"></video>'
+    else:
+        tag = f'<img src="{url}" style="width:100%;display:block">'
+    return f'<div style="border-radius:8px;overflow:hidden;background:#111">{tag}</div>'
+
+
+def shown(path):
+    """What goes into the view component for a clip path (or for 'nothing' when path is None)."""
+    if not USE_VIDEO:
+        return path
+    return clip_html(path) if path else ""
+
+
 _worker = None
 
 
@@ -102,16 +125,16 @@ def simulate(method, seed, density, shield_choice, scenario_seed, speed):
            "tau": tau, "scenario_seed": int(scenario_seed), "speed": float(speed), "title": title,
            "out_dir": str(LIVE_DIR)}
     context = appdata.eval_context(SUMMARY, method, density, tau)
-    yield None, "", "*Simulating and rendering the video (a few seconds)...*"
+    yield shown(None), "", "*Simulating and rendering the video (a few seconds)...*"
     try:
         for item in worker.run(job):
             if "status" in item:
-                yield None, "", f"*{item['status']}*"
+                yield shown(None), "", f"*{item['status']}*"
             else:
                 # Start the video, then reveal each decision when its step starts in the video and
                 # the outcome when the motion ends, so nothing is spoiled before it happens.
                 text = summary_md(item["result"])
-                yield item["clip"], "", "*Playing...*"
+                yield shown(item["clip"]), "", "*Playing...*"
                 t0, log, reveal = time.time() + 0.4, item["log"], item["reveal"]
                 for i, t in enumerate(reveal["step_times"]):
                     time.sleep(max(0.0, t0 + t - time.time()))
@@ -130,6 +153,9 @@ def results_dir():
 
 
 def build_app():
+    global USE_VIDEO
+    from merge_rl import visual as V
+    USE_VIDEO = V.ffmpeg_exe() is not None
     methods = method_choices()
     keys = [k for _, k in methods]
     default_method = next((m for m in ("dqn_extreme", "dqn_heavy", "dqn_medium") if m in keys), keys[0])
@@ -155,7 +181,10 @@ def build_app():
                     speed = gr.Slider(0.25, 3.0, value=1.0, step=0.25, label="Playback speed (1x = real time)")
                     run = gr.Button("Run episode", variant="primary")
                 with gr.Column(scale=4):
-                    view = gr.Image(label="Simulation", type="filepath", interactive=False)
+                    if USE_VIDEO:
+                        view = gr.HTML(value="", label="Simulation")
+                    else:
+                        view = gr.Image(label="Simulation", type="filepath", interactive=False)
                     summary = gr.Markdown()
                     log = gr.Textbox(label="Decisions (every step)", lines=8, interactive=False)
             method.change(update_seed_choices, method, seed)
