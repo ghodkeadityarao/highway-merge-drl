@@ -1,0 +1,340 @@
+\documentclass[11pt]{article}
+
+\usepackage[top=1in,bottom=1in,left=1in,right=1in]{geometry}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[colorlinks=true,linkcolor=black,citecolor=black,urlcolor=blue]{hyperref}
+
+\setlist{itemsep=2pt, topsep=4pt, parsep=0pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\captionsetup{font=small,labelfont=bf}
+\renewcommand{\arraystretch}{1.1}
+\Urlmuskip=0mu plus 1mu
+\emergencystretch=3em
+
+\begin{document}
+
+%% =====================================================================
+\begin{center}
+  {\Large\bfseries Robust and Safety-Aware Highway Merging with Deep Reinforcement Learning under Varying Traffic Density\par}
+  \vspace{8pt}
+  CSCE 642 Deep Reinforcement Learning, Final Project Report\\[6pt]
+  \begin{minipage}[t]{0.46\textwidth}\centering
+    \textbf{Aditya Rao Ghodke}\\ UIN: \underline{\hspace{3.5cm}}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.46\textwidth}\centering
+    \textbf{Durgesh Bhirud}\\ UIN: \underline{\hspace{3.5cm}}
+  \end{minipage}
+\end{center}
+
+\vspace{2pt}
+\noindent
+\fbox{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}{%
+  \textbf{Code (GitHub):} \url{https://github.com/ghodkeadityarao/highway-merge-drl}\\[3pt]
+  \textbf{Video (YouTube, unlisted):} \underline{\hspace{9cm}}%
+}}
+
+\begin{abstract}
+Driving policies trained with reinforcement learning are usually tested on the same kind of traffic they were trained on. We study what happens when the traffic changes. We train DQN agents to drive on the main road of a highway on-ramp merge (HighwayEnv, \texttt{merge-generic-v1}) and test them at five traffic levels, from 4 to 16 vehicles. We compare agents trained at a single level, agents trained on randomized traffic, a random policy and a rule-based IDM/MOBIL driver, and we test a simple time-to-collision (TTC) shield that overrides risky actions at test time. In total we trained 30 models and ran 78{,}600 test episodes on shared scenarios. Agents become much less safe on traffic that is denser than they were trained on, but they stay safe on lighter traffic. Training on the densest level gave the lowest collision rate (5.7\% averaged over the five levels, against 13.4\% for IDM/MOBIL). Randomizing the traffic helped only when the training range included dense traffic. The shield lowered collisions for weak agents (44.7\% to 21.0\%) and made little difference for the strongest one. The main limits of the study are three training seeds per agent and a single road layout.
+\end{abstract}
+
+%% =====================================================================
+\section{Introduction}
+%% =====================================================================
+Merging onto a busy highway is a decision problem in which each choice affects the next one. The driver has to find a gap, match speeds and keep clear of the cars around it, and those cars react in turn. Deep reinforcement learning (RL) has been applied to this kind of task in simulation \cite{kiran2022survey,hoel2018,wang2017}, but results are usually reported on the same traffic the agent was trained on. A policy that is safe in the traffic it practiced on may fail when the road is busier than expected, and a deployed driver cannot count on that not happening.
+
+This project asks how a DQN policy that drives on the main highway of a merge scenario behaves when the traffic density at test time differs from the density it was trained at, and whether randomizing the density during training, or adding a simple safety shield, makes it more robust without making it too slow. We stated three hypotheses in our proposal:
+\begin{enumerate}[label=\textbf{H\arabic*.}]
+  \item A policy trained at one density does best near that density and gets worse on densities it has not seen.
+  \item Training with randomized density reduces that drop.
+  \item A time-to-collision (TTC) shield lowers the collision rate but costs some speed.
+\end{enumerate}
+
+This is an application project and does not propose a new algorithm. We built an evaluation around HighwayEnv's merge scenario: five traffic levels, 30 trained DQN models, two non-learning baselines and a TTC shield applied at test time. All methods are tested on the same scenarios, and we report confidence intervals and the spread across training seeds. We also built a small interactive simulator for watching individual episodes.
+
+Our results support H3, support H1 only for traffic that is denser than the training traffic, and support H2 only in part. The agent trained on the densest level had the lowest collision rate, and it beat the rule-based driver in dense traffic. The rest of the paper describes the problem (Section~\ref{sec:problem}), the method (Section~\ref{sec:method}), the setup (Section~\ref{sec:setup}), the results (Section~\ref{sec:results}) and the strengths and weaknesses of the work (Section~\ref{sec:discussion}).
+
+%% =====================================================================
+\section{Related work}\label{sec:related}
+%% =====================================================================
+Kiran et al.\ \cite{kiran2022survey} survey deep RL for autonomous driving and note that most results come from simulation and that evaluation is rarely standardized. Fixing the scenario and the test conditions, as we do, is a response to that. Hoel, Wolff and Laine \cite{hoel2018} train a Double DQN agent that makes speed and lane-change decisions on a simulated highway from the state of the surrounding cars. Wang and Chan \cite{wang2017} treat on-ramp merging directly, with the merging vehicle as the learning agent and a recurrent network over the traffic in the target lane. In our setup the roles are reversed: the learning agent drives on the highway and has to make room for the merging car. Leurent and Mercat \cite{leurent2019social} propose an attention-based model for dense traffic in HighwayEnv that handles a variable number of vehicles. We use a plain MLP on a fixed list of nearby cars, which is simpler and less expressive. Chen et al.\ \cite{chen2023marl} study on-ramp merging with multi-agent RL and a safety supervisor that overrides unsafe actions, and they test under several traffic densities. We use one learning agent and study the density shift and the shield separately, so the effect of each can be seen.
+
+On safety, Garc\'{i}a and Fern\'{a}ndez \cite{garcia2015} divide safe RL into methods that change the optimization criterion and methods that change exploration or action selection. Our shield is of the second kind: it does not change the reward or the learning. Alshiekh et al.\ \cite{alshiekh2018} introduce shielding, where a safety specification is turned into a shield that either restricts the actions the agent may choose (preemptive) or corrects the action after it is chosen (post-posed). Ours is post-posed, but it is a hand-written time-to-collision rule and not a formally derived one, so it gives no guarantee.
+
+For generalization, Tobin et al.\ \cite{tobin2017} randomize the appearance of a simulated scene so that a model trained in simulation works on real images, and Peng et al.\ \cite{peng2018} randomize the physical dynamics for robot control. Cobbe et al.\ \cite{cobbe2019} show on procedurally generated game levels that agents trained on few levels generalize poorly and that more variety in training narrows the gap. We apply the same idea to traffic and randomize the number of cars during training.
+
+For evaluation, Henderson et al.\ \cite{henderson2018} show that deep RL results depend strongly on the random seed, and Agarwal et al.\ \cite{agarwal2021} argue for reporting uncertainty, for example with bootstrap confidence intervals, and not only point estimates. We follow this with several seeds, shared test scenarios and bootstrap intervals. With three seeds we cannot do everything they recommend, and Section~\ref{sec:discussion} says where that matters.
+
+We build on DQN \cite{mnih2015}, which learns a Q-function with a neural network using experience replay and a target network. The other cars in the simulator follow the Intelligent Driver Model (IDM) \cite{treiber2000} and the lane-change model MOBIL \cite{kesting2007}. The environment is HighwayEnv \cite{leurent2018}, and DQN comes from Stable-Baselines3 \cite{raffin2021}.
+
+%% =====================================================================
+\section{Problem formulation}\label{sec:problem}
+%% =====================================================================
+The ego car drives on the main highway while another car merges in from the on-ramp. A single lane change or speed change is not good or bad on its own, because each action changes the gaps to the cars around the ego car and those cars react. Moving over early can open a gap for the merging car a few seconds later, while speeding up now can leave no room to brake. The agent therefore has to trade speed against safety over a series of decisions, which is why we treat the task as a sequential decision problem and model it as a Markov decision process (MDP). The agent acts once per second of simulated time, and an episode lasts about 13 steps on average (1 to 17 in our runs).
+
+Table~\ref{tab:mdp} gives the formulation, and Figure~\ref{fig:loop} shows how the agent, the shield and the simulator fit together. The agent sees only its own car and the 4 nearest cars, so with many cars on the road the problem is partially observable.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{1.05in}>{\raggedright\arraybackslash}p{5.2in}@{}}
+\toprule
+\textbf{Component} & \textbf{Formulation} \\
+\midrule
+State $s_t$ & HighwayEnv \texttt{Kinematics} observation: \texttt{[presence, x, y, vx, vy]} for the ego car and the 4 nearest cars (a $5\times5$ array, positions relative to the ego car, normalized). \\
+Actions $a_t$ & \texttt{DiscreteMetaAction}: lane left, idle, lane right, faster, slower. The simulator turns each into steering and acceleration. \\
+Transition & Simulated. The ego car follows a kinematic bicycle model. The other cars use IDM (speed) and MOBIL (lane changes). Start positions and speeds are random at each reset (set by the reset seed). The number of highway vehicles sets the traffic density. \\
+Reward $r_t$ & Environment reward: collision $-1$, high speed (20--30\,m/s, scaled) $+0.2$, right lane $+0.1$, lane change $-0.05$, and a penalty when the merging car is forced to slow down ($-0.5$). Training presets change the collision, speed and lane-change weights (Section~\ref{sec:reward}). \\
+Discount $\gamma$ & 0.8, a short horizon that fits episodes of about 13 steps. \\
+Episode end & A collision or the ego car reaching the end of the road. Episodes are also capped at 200 steps; none reached the cap. \\
+\bottomrule
+\end{tabular}
+\caption{MDP formulation.}\label{tab:mdp}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=22mm, every node/.style={font=\small},
+  box/.style={draw, rounded corners, minimum width=26mm, minimum height=9mm, align=center},
+  arr/.style={-{Stealth[length=2.2mm]}, thick}]
+  \node[box] (agent) {DQN agent\\(Q-network)};
+  \node[box, right=of agent, dashed] (shield) {TTC shield\\(optional)};
+  \node[box, right=of shield] (env) {HighwayEnv\\\texttt{merge-generic-v1}};
+  \draw[arr] (agent) -- node[above]{action} (shield);
+  \draw[arr] (shield) -- node[above]{safe action} (env);
+  \draw[arr] (env.south) -- ++(0,-8mm) -| node[pos=0.25,below]{observation $s_{t+1}$, reward $r_t$} (agent.south);
+  \draw[arr, dashed] (env.north) -- ++(0,7mm) -| node[pos=0.25,above]{vehicle positions and speeds} (shield.north);
+\end{tikzpicture}
+\caption{The decision loop. The shield sits outside the learned policy and is only used at test time.}\label{fig:loop}
+\end{figure}
+
+%% =====================================================================
+\section{Method}\label{sec:method}
+%% =====================================================================
+\subsection{Scenario and traffic levels}
+We use HighwayEnv's \texttt{merge-generic-v1} \cite{leurent2018}, a highway with an on-ramp in which the number of vehicles is a setting. We call this setting the traffic density and define five levels by the number of vehicles on the highway: low (4), medium (9), busy (11), heavy (13) and extreme (16). These are test levels in the simulator and not a claim about real traffic categories. Section~\ref{sec:params} explains how we chose them.
+
+\subsection{DQN agents}
+We use the Stable-Baselines3 implementation of DQN \cite{raffin2021}, which follows Mnih et al.\ \cite{mnih2015}: experience replay, a target network and $\epsilon$-greedy exploration. DQN fits because the actions are discrete, and we use a small MLP Q-network (two hidden layers of 256 units) because the observation is a small vector and not an image. Every model is trained for 100{,}000 steps with the settings in Table~\ref{tab:params}. We trained 30 models with seeds 0, 1 and 2:
+\begin{itemize}
+  \item five single-density agents, one per traffic level, trained only at that level;
+  \item three agents trained on randomized density, where the vehicle count is sampled at the start of each episode: \texttt{random} samples 4--13 uniformly, \texttt{randomwide} samples 4--18 uniformly (so it sees denser traffic than any test level), and \texttt{randomheavy} samples 4--13 but makes larger counts more likely (probability proportional to $n-3$);
+  \item two reward variants trained at medium traffic (Section~\ref{sec:reward}).
+\end{itemize}
+
+\subsection{Baselines}
+The random policy picks one of the five actions uniformly. The IDM/MOBIL baseline uses the same rule-based models as the other cars to drive the ego car. At every step we copy the ego car into a temporary IDM vehicle, let it decide, and map its decision to one of the five actions: a lane change if MOBIL asks for one, \emph{faster} or \emph{slower} if the IDM acceleration is above $+0.5$ or below $-0.5$\,m/s$^2$, and \emph{idle} otherwise. Its desired speed is 25\,m/s. Neither baseline is trained, so neither has seeds.
+
+\subsection{TTC shield}
+The shield sits between the policy and the environment (Figure~\ref{fig:loop}). Before an action is executed, it estimates the time to collision, $\mathrm{TTC}=\text{gap}/\text{closing speed}$ (infinite if the cars are not approaching), with the car ahead and the car behind in the ego car's lane, and in the neighbouring lane for a lane change. If the TTC for the proposed action would be below a threshold $\tau$, the action is replaced. An unsafe lane change is cancelled (idle first), any other unsafe action is replaced by \emph{slower} first, and if nothing is safe the shield brakes. We use $\tau\in\{1.0,1.5,2.0,2.5,3.0\}$\,s. The shield is applied only at test time, and the networks are not retrained. It looks only at cars in the same and neighbouring lanes, so it does not see a car that is still on the ramp.
+
+\subsection{Reward variants}\label{sec:reward}
+The default (\emph{balanced}) reward is HighwayEnv's. The \emph{efficiency} variant raises the speed weight to 0.6 and removes the lane-change penalty. The \emph{safety} variant raises the collision penalty to $-3$ and lowers the speed weight to 0.1. Evaluation always uses the default reward, so returns are comparable across variants.
+
+%% =====================================================================
+\section{Experimental setup}\label{sec:setup}
+%% =====================================================================
+Every model is tested at all five traffic levels with 100 episodes per level. Episode $i$ always uses reset seed $10000+i$, so all methods start from the same traffic. The same 30 models are tested again with each of the five shield thresholds, giving six settings per model and level (shield off plus five thresholds) and 78{,}600 test episodes in total.
+
+For each episode we record whether a collision happened, the mean speed, the return (with the default reward), the number of lane changes, the episode length, the number of shield interventions, and the type of collision. We call an episode a successful merge if it ends without a collision, so merge success is one minus the collision rate. We do not separately check whether the merging car got through. Collisions are typed from three facts about the car we hit and our recent behaviour: \emph{merge zone} if that car is still on the ramp, \emph{lane change} if our car is changing lane or did so within the last few steps, \emph{rear-end} if the other car hit us from behind, \emph{front-end} if we ran into the car ahead, and \emph{other} for side or unclear cases.
+
+We report collision rates pooled over seeds with 95\% bootstrap confidence intervals over episodes. To compare two methods we use a paired bootstrap over scenarios: both methods saw the same scenarios, so we resample scenarios and look at the difference in collision rate. These intervals do not include variation between training seeds, so we also report the range of the per-seed collision rates. Averages over traffic levels are plain means over the five levels.
+
+\subsection{Parameter choices}\label{sec:params}
+Table~\ref{tab:params} lists the settings and where each value came from. The DQN settings are the example values from the HighwayEnv documentation and were not tuned. Most other values were set by hand once. We did not run a systematic search for any of them.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{1.55in}>{\raggedright\arraybackslash}p{1.35in}>{\raggedright\arraybackslash}p{3.3in}@{}}
+\toprule
+\textbf{Setting} & \textbf{Value} & \textbf{How we arrived at it} \\
+\midrule
+DQN network & MLP, $2\times256$ & From the HighwayEnv documentation example; not tuned. \\
+Learning rate, batch size & $5\cdot10^{-4}$, 32 & Same example; not tuned. \\
+Replay buffer, learning starts & 15{,}000, 200 steps & Same example; not tuned. \\
+Discount $\gamma$ & 0.8 & Same example. Not tested against other values. \\
+Target update, exploration & every 50 steps; $\epsilon$ decays over the first 70\% of training & Same example; not tuned. \\
+Training length & 100{,}000 steps & Chosen to fit our compute budget (a pilot used 50{,}000). We did not test whether longer training would help. \\
+Traffic levels & 4, 9, 11, 13, 16 vehicles & The proposal suggested 3, 6 and 10. We moved to 4, 9 and 13 after short test runs of the random and IDM/MOBIL drivers at different vehicle counts, so that low is not trivial and heavy is hard but solvable. We added 11 and 16 in the second version of the study: difficulty rises fastest between 9 and 13 vehicles, and 16 is heavier than anything in the first version. \\
+Randomized ranges & 4--13, 4--18 & 4--13 is the range of our first three levels. 4--18 was added to test whether including denser traffic matters; 18 was the largest count we checked (all counts from 3 to 18 run). \\
+Shield thresholds $\tau$ & 1.0 to 3.0\,s & The proposal planned 1.0, 1.5 and 2.0\,s. Collisions were still falling at 2.0\,s for weak agents, so we added 2.5 and 3.0\,s. \\
+Reward variants & see Section~\ref{sec:reward} & Set by hand to be clearly different; one try each, not tuned. \\
+IDM/MOBIL driver & 25\,m/s, 0.5\,m/s$^2$ & Set by hand; not tuned. \\
+Test episodes, seeds & 100 per cell, 3 seeds & 100 is the minimum from our proposal; 3 seeds is what our compute allowed. \\
+\bottomrule
+\end{tabular}
+\caption{Parameters and where they came from. Each configuration was trained once per seed. We did a pilot run first (1 seed, 50{,}000 steps, 30 test episodes, three traffic levels), then a full run with three levels, then the study reported here. Two early pilot runs were discarded after we fixed bugs in our own evaluation code.}\label{tab:params}
+\end{table}
+
+%% =====================================================================
+\section{Results}\label{sec:results}
+%% =====================================================================
+\subsection{Collision rate by training and test density}
+Table~\ref{tab:main} and Figure~\ref{fig:heatmap} show every method at every traffic level with the shield off. The random policy collides in 19\% of episodes even in light traffic and in 99\% at the densest level. IDM/MOBIL is very safe in light and medium traffic (0\% at 4 and 9 vehicles, 2\% at 11), but its collision rate rises to 15\% at 13 vehicles and 50\% at 16. It is also the slowest driver, at 22.2\,m/s on average against 24.5--26.9\,m/s for the DQN agents.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+ & \multicolumn{5}{c}{\textbf{Test traffic level (collision \%)}} & & \textbf{Seed range} & \textbf{Speed} \\
+\cmidrule(lr){2-6}
+\textbf{Method} & low & medium & busy & heavy & extreme & \textbf{Avg.} & \textbf{of avg.} & \textbf{(m/s)} \\
+\midrule
+\input{tables/tab_main}\\
+\bottomrule
+\end{tabular}
+\caption{Collision rate (\%) with the shield off, 100 episodes per model per level (300 per cell for DQN, 100 for the baselines). Avg.\ is the mean over the five levels. Seed range is the lowest and highest per-seed average among the three training seeds. Speed is the mean speed over all levels.}\label{tab:main}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[height=0.46\textheight]{figures/robustness_heatmap.png}
+\caption{Collision rate by training density (rows) and test density (columns), shield off. The two reward variants were only tested at medium traffic.}\label{fig:heatmap}
+\end{figure}
+
+\textbf{H1.} All single-density agents do well on traffic that is lighter than their training level and much worse on traffic that is denser. The agent trained on low traffic is the clearest case: 1.7\% at low, 69.3\% at heavy and 92.0\% at extreme. The agent trained on heavy traffic is at 2--3\% on the lighter levels but 33.7\% at extreme. So H1 holds in one direction only: performance drops on denser traffic, not on lighter traffic. Averaged over the five levels, the collision rate falls steadily with the training level (44.7, 19.3, 13.5, 10.0 and 5.7\%), and these gaps are well outside the seed ranges. Among the DQN agents, the one trained on extreme traffic is best or tied at medium, busy, heavy and extreme traffic. At low traffic all DQN agents are within 0.7--2.7\%, and those differences are small. The extreme agent is tested at 16 vehicles on the density it trained on, which partly explains its 20.3\% there, but that level is still the hardest test and the result is far from perfect.
+
+\textbf{DQN against IDM/MOBIL.} Averaged over the five levels, IDM/MOBIL collides in 13.4\% of episodes. The agent trained on heavy traffic is slightly better (10.0\%; paired difference $-3.4$ points, 95\% CI $[-6.5,-0.5]$) and the agent trained on extreme traffic is clearly better (5.7\%; $-7.7$ points, CI $[-10.7,-4.6]$). The difference is concentrated in dense traffic: at 16 vehicles the extreme agent is $-29.7$ points better (CI $[-39.3,-19.3]$), and at 13 vehicles $-12.0$ points (CI $[-19.0,-5.3]$). In light traffic IDM/MOBIL is as safe or safer (0\% against 0.7--2.7\%). Table~\ref{tab:paired} lists these comparisons.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}llcc@{}}
+\toprule
+\textbf{Comparison (A vs B)} & \textbf{Level} & \textbf{A $-$ B (points)} & \textbf{95\% CI} \\
+\midrule
+\input{tables/tab_paired}\\
+\bottomrule
+\end{tabular}
+\caption{Paired differences in collision rate (percentage points). Negative means A collides less. The interval comes from resampling scenarios and does not include variation between training seeds.}\label{tab:paired}
+\end{table}
+
+\subsection{Randomized training (H2)}
+The agent randomized over 4--13 (14.5\% on average) is about as good as the agent trained at busy (13.5\%) and clearly worse than the one trained at heavy (10.0\%), so a 4--13 range did not beat training on a single dense level. Biasing the sampling toward heavy traffic did not help either (14.0\%; difference to the uniform version $-0.5$ points, CI $[-2.5,+1.4]$). The agent randomized over 4--18 is the one that helped: 9.9\% on average, $-4.6$ points better than the 4--13 version (CI $[-6.9,-2.5]$), and the lowest of the randomized agents at 13 vehicles (7.7\%). But compared with training only on heavy traffic it is no better ($-0.1$ points, CI $[-1.8,+1.6]$), and it is clearly worse than training on extreme traffic. Its per-seed averages range from 5.8\% to 12.4\%, which is wide.
+
+H2 is therefore supported only in part. Randomizing reduces the drop compared with the weak agents trained on light traffic (its worst level is 32.3\% at extreme, against 92.0\% and 61.0\% for the low- and medium-trained agents), but it did not beat the best single-density agent, and it helped only when the range included traffic denser than the test levels.
+
+\subsection{TTC shield (H3)}
+Table~\ref{tab:shield} and Figure~\ref{fig:shield} show the effect of the shield. It lowers collisions for every DQN agent and costs little speed, but the benefit depends strongly on how good the agent is. For the agent trained on low traffic, a 3\,s threshold cuts collisions from 44.7\% to 21.0\% (paired difference $-23.7$ points, CI $[-26.3,-21.2]$) and costs 1.4\,m/s. For the agent trained on medium traffic it goes from 19.3\% to 14.3\% for 0.4\,m/s. For the agent trained on extreme traffic the change is $-0.6$ points (CI $[-1.5,+0.3]$), which cannot be told apart from zero. For the stronger agents most of the gain comes at thresholds of 2\,s or below and the curve flattens beyond that, while the weak low-trained agent keeps improving up to 3\,s. The shield never changed an action of IDM/MOBIL, so its numbers do not move. H3 is supported: collisions go down and speed goes down a little, and the trade-off is small for the stronger agents partly because there is little left to fix. The shield does not remove collisions. In extreme traffic the best combination we tested, the extreme-trained agent with the shield, still collides in about 19\% of episodes.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+ & \multicolumn{6}{c}{\textbf{Collision \% (avg.\ of 5 levels)}} & \textbf{Speed} & \textbf{Interv.} \\
+\cmidrule(lr){2-7}
+\textbf{Agent} & off & 1.0 & 1.5 & 2.0 & 2.5 & 3.0 & \textbf{change} & \textbf{/ ep.} \\
+\midrule
+\input{tables/tab_shield}\\
+\bottomrule
+\end{tabular}
+\caption{Effect of the TTC shield (threshold in seconds), averaged over the five traffic levels. Speed change is in m/s, from shield off to 3.0\,s. Interventions per episode are at 3.0\,s.}\label{tab:shield}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{figures/shield_tradeoff.png}
+\caption{Collision rate against mean speed for different shield thresholds, one panel per traffic level.}\label{fig:shield}
+\end{figure}
+
+\subsection{Reward variants}
+Table~\ref{tab:reward} and Figure~\ref{fig:reward} show the three reward settings at medium traffic. The efficiency reward gives the highest speed (29.1\,m/s) and the most collisions (7.3\%). The safety reward gives the lowest speed (23.6\,m/s) and longer episodes, but its collision rate (4.3\%) is not lower than the balanced reward's (2.7\%). With three seeds and per-seed rates of 1--5\% those two are not clearly different, so we claim only that the efficiency reward is the least safe and that the safety reward cost speed without a clear safety gain. We did not tune the reward weights.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Reward} & \textbf{Collision \% (95\% CI)} & \textbf{Per seed} & \textbf{Speed (m/s)} & \textbf{Lane chg.} & \textbf{Steps} \\
+\midrule
+\input{tables/tab_reward}\\
+\bottomrule
+\end{tabular}
+\caption{Reward variants at medium traffic, shield off (300 episodes per row). ``Per seed'' is the collision rate of each of the three seeds.}\label{tab:reward}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.55\textwidth]{figures/reward_study.png}
+\caption{Collision rate against mean speed at medium traffic. Large dots are the average over three seeds with the seed spread as bars; small dots are single seeds.}\label{fig:reward}
+\end{figure}
+
+\subsection{Failure analysis}
+Most DQN collisions (77\% of 2{,}010) are front-end collisions, and about a fifth (21\%) happen shortly after a lane change. Rear-end collisions are almost absent (0.3\%), and no collision was typed as merge zone. IDM/MOBIL collisions are almost all front-end (93\% of 67) and it never changes lane, while the random policy's collisions are mostly lane-change collisions (60\% of 336). The typical failure of a learned agent is therefore running into a car ahead, which is what the TTC rule on the front car is meant to catch.
+
+%% =====================================================================
+\section{Discussion}\label{sec:discussion}
+%% =====================================================================
+The most important result is that the effect of density is one-sided. The agents did not get worse because the traffic was different but because it was denser than anything they had seen. A DQN that has only practiced light traffic is overconfident in dense traffic. This is what we would expect from value-based RL, since the Q-network is fit to the states it visited and nothing makes its estimates reliable in states it never visited, and it matches the generalization gap that Cobbe et al.\ \cite{cobbe2019} describe. For this scenario the practical advice is to train on the hardest traffic expected.
+
+Whether DQN beats IDM/MOBIL depends on the traffic tested. In our first, smaller version of the study we tested only low, medium and heavy traffic, and the rule-based driver looked as good as the best DQN agent (5.0\% against 4.7\% collisions on average, with the same models and scenarios giving the same numbers in the final study). Those levels reach only 13 vehicles, where IDM/MOBIL is still mostly safe. Adding the busy and extreme levels is what showed the difference. Any claim that DQN beats IDM, or that IDM is safer, has to state the traffic range.
+
+On the strengths of the study, each hypothesis has a direct test against baselines, all methods are evaluated on the same scenarios, and we report uncertainty and the results that did not work out (heavy-biased randomization, the safety reward, the shield on strong agents). The design covers many conditions, with five traffic levels, 30 models and six shield settings. The code is open, and the interactive simulator lets anyone replay a specific scenario with a specific driver and shield setting.
+
+The weaknesses are as follows. First, there are only three training seeds. The confidence intervals reflect only the test scenarios, and the seed ranges show that the training seed matters (\texttt{randomwide} ranges from 5.8\% to 12.4\% average collisions and \texttt{random} from 10.2\% to 17.0\%), so differences smaller than that between neighbouring agents should not be trusted. This is why we call randomwide and the heavy-trained agent equal and make no claim between them. Second, all results are for one merge scenario, and we did not test other road layouts or lane counts. Third, the simulator is simple: the other cars follow IDM and MOBIL and are not real drivers, the merging car is scripted, and density is a vehicle count on a short stretch of road and not a flow rate. Fourth, the agent sees only the 4 nearest cars, so at 16 vehicles it cannot see everything, and an attention-based model \cite{leurent2019social} might do better. Fifth, the extreme agent is tested at 16 vehicles, the density it trained on, so its extreme result is not a pure generalization test. Sixth, we did not tune the DQN hyperparameters, the training length, the reward weights or the shield's speed step, and better settings may change the ranking. Finally, the shield is a hand-written rule that ignores the ramp car until it joins the highway, and merge success is defined only as no collision.
+
+%% =====================================================================
+\section{Conclusion}
+%% =====================================================================
+A DQN merging policy is safe in traffic as dense as it trained on and in lighter traffic, and it fails quickly in traffic that is denser. Training on the densest traffic we tested gave the safest agent, which also beat a rule-based driver in dense traffic. Randomizing the traffic is not a shortcut: it helped only when its range covered dense traffic, and it did not beat training directly on heavy traffic. A simple TTC shield helps weak agents a lot and strong agents little.
+
+With more time we would first add training seeds so that small differences can be tested properly, then try an attention-based observation model for dense traffic \cite{leurent2019social} and train with the shield switched on (our code supports this, but we did not run it). Observation noise and other road layouts were stretch goals in our proposal that we did not reach.
+
+%% =====================================================================
+\section{Code and sources}\label{sec:code}
+%% =====================================================================
+The code is at \url{https://github.com/ghodkeadityarao/highway-merge-drl}. The README explains how to install it, run the study (\texttt{bash run\_all.sh v2}), run the tests, and start the interactive simulator (\texttt{MERGE\_RL\_RUN=v2 python app.py}). Trained models are not stored in the repository because of their size, and \texttt{run\_all.sh} retrains them (a few hours on a 10-core laptop). The tables in this report are generated from the evaluation files by \texttt{scripts/report\_tables.py}.
+
+We did not write the following. HighwayEnv \cite{leurent2018} provides the merge environment, the vehicle models, the IDM and MOBIL drivers, the \texttt{Kinematics} observation and the discrete meta-actions, and we only set its configuration. Stable-Baselines3 \cite{raffin2021} provides DQN and the training loop (on PyTorch), and Gymnasium provides the environment interface. NumPy, pandas, Matplotlib, Gradio and Pillow are used for analysis, figures and the interactive simulator. DQN \cite{mnih2015}, IDM \cite{treiber2000}, MOBIL \cite{kesting2007}, shielding \cite{alshiekh2018}, domain randomization \cite{tobin2017} and the evaluation advice in \cite{henderson2018,agarwal2021} are ideas from the literature.
+
+Everything else is ours: the traffic-randomization wrapper, the TTC shield, the IDM/MOBIL ego-driver baseline, the random policy, the evaluation code with shared scenarios, the collision classifier, the bootstrap and paired-comparison analysis, the parallel training and evaluation scripts, the report tables, the interactive simulator with its own renderer, and the unit tests.
+
+%% CONFIRM THIS PARAGRAPH WITH THE COURSE POLICY ON AI TOOLS BEFORE SUBMITTING
+We used an AI assistant (Claude, from Anthropic) to help write and debug code, to help plan the experiments, and to help draft this report. We ran all experiments ourselves, and we checked the numbers in this report against our result files.
+
+%% =====================================================================
+\begin{thebibliography}{99}\small
+\setlength{\itemsep}{2pt}
+
+\bibitem{agarwal2021} R.~Agarwal, M.~Schwarzer, P.~S.~Castro, A.~Courville, M.~G.~Bellemare. Deep Reinforcement Learning at the Edge of the Statistical Precipice. \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2021.
+
+\bibitem{alshiekh2018} M.~Alshiekh, R.~Bloem, R.~Ehlers, B.~K\"onighofer, S.~Niekum, U.~Topcu. Safe Reinforcement Learning via Shielding. \emph{Proceedings of the AAAI Conference on Artificial Intelligence}, 2018.
+
+\bibitem{chen2023marl} D.~Chen, M.~R.~Hajidavalloo, Z.~Li, K.~Chen, Y.~Wang, L.~Jiang, Y.~Wang. Deep Multi-Agent Reinforcement Learning for Highway On-Ramp Merging in Mixed Traffic. \emph{IEEE Transactions on Intelligent Transportation Systems}, 2023.
+
+\bibitem{cobbe2019} K.~Cobbe, O.~Klimov, C.~Hesse, T.~Kim, J.~Schulman. Quantifying Generalization in Reinforcement Learning. \emph{Proceedings of the 36th International Conference on Machine Learning (ICML)}, 2019.
+
+\bibitem{garcia2015} J.~Garc\'{i}a, F.~Fern\'{a}ndez. A Comprehensive Survey on Safe Reinforcement Learning. \emph{Journal of Machine Learning Research}, 16:1437--1480, 2015.
+
+\bibitem{henderson2018} P.~Henderson, R.~Islam, P.~Bachman, J.~Pineau, D.~Precup, D.~Meger. Deep Reinforcement Learning That Matters. \emph{Proceedings of the AAAI Conference on Artificial Intelligence}, 2018.
+
+\bibitem{hoel2018} C.-J.~Hoel, K.~Wolff, L.~Laine. Automated Speed and Lane Change Decision Making using Deep Reinforcement Learning. \emph{IEEE International Conference on Intelligent Transportation Systems (ITSC)}, 2018.
+
+\bibitem{kesting2007} A.~Kesting, M.~Treiber, D.~Helbing. General Lane-Changing Model MOBIL for Car-Following Models. \emph{Transportation Research Record}, 1999(1):86--94, 2007.
+
+\bibitem{kiran2022survey} B.~R.~Kiran, I.~Sobh, V.~Talpaert, P.~Mannion, A.~A.~Al Sallab, S.~Yogamani, P.~P\'erez. Deep Reinforcement Learning for Autonomous Driving: A Survey. \emph{IEEE Transactions on Intelligent Transportation Systems}, 23(6):4909--4926, 2022.
+
+\bibitem{leurent2018} E.~Leurent. An Environment for Autonomous Driving Decision-Making. GitHub repository, 2018. \url{https://github.com/Farama-Foundation/HighwayEnv}
+
+\bibitem{leurent2019social} E.~Leurent, J.~Mercat. Social Attention for Autonomous Decision-Making in Dense Traffic. \emph{NeurIPS 2019 Workshop on Machine Learning for Autonomous Driving}, 2019. arXiv:1911.12250.
+
+\bibitem{mnih2015} V.~Mnih, K.~Kavukcuoglu, D.~Silver, et al. Human-level control through deep reinforcement learning. \emph{Nature}, 518(7540):529--533, 2015.
+
+\bibitem{peng2018} X.~B.~Peng, M.~Andrychowicz, W.~Zaremba, P.~Abbeel. Sim-to-Real Transfer of Robotic Control with Dynamics Randomization. \emph{IEEE International Conference on Robotics and Automation (ICRA)}, 2018.
+
+\bibitem{raffin2021} A.~Raffin, A.~Hill, A.~Gleave, A.~Kanervisto, M.~Ernestus, N.~Dormann. Stable-Baselines3: Reliable Reinforcement Learning Implementations. \emph{Journal of Machine Learning Research}, 22(268):1--8, 2021.
+
+\bibitem{tobin2017} J.~Tobin, R.~Fong, A.~Ray, J.~Schneider, W.~Zaremba, P.~Abbeel. Domain Randomization for Transferring Deep Neural Networks from Simulation to the Real World. \emph{IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS)}, 2017.
+
+\bibitem{treiber2000} M.~Treiber, A.~Hennecke, D.~Helbing. Congested traffic states in empirical observations and microscopic simulations. \emph{Physical Review E}, 62(2):1805--1824, 2000.
+
+\bibitem{wang2017} P.~Wang, C.-Y.~Chan. Formulation of Deep Reinforcement Learning Architecture Toward Autonomous Driving for On-Ramp Merge. \emph{IEEE International Conference on Intelligent Transportation Systems (ITSC)}, 2017.
+
+\end{thebibliography}
+
+\end{document}

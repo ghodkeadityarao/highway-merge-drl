@@ -12,3 +12,6 @@ results/videos/
 results/*_parts/
 results/*_OLD_*/
 results/episodes_*_OLD_*.csv
+report/*.aux
+report/*.log
+report/*.out
