@@ -264,8 +264,8 @@ def build_app():
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--share", action="store_true", help="create a temporary public link")
-    p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=7860)
+    p.add_argument("--host", default=os.environ.get("GRADIO_SERVER_NAME", "127.0.0.1"))
+    p.add_argument("--port", type=int, default=int(os.environ.get("GRADIO_SERVER_PORT", 7860)))
     args = p.parse_args()
     if not available_models():
         print(f"Warning: no trained models found (runs/{RUN_NAME}/models or app_models). "
