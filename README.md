@@ -4,6 +4,8 @@ CSCE 642 Deep RL course project. We train DQN agents on HighwayEnv's `merge-gene
 and ask how they behave when the traffic density changes, and whether domain randomization
 and a time-to-collision (TTC) shield help.
 
+**Live app:** https://ghodkeaditya-highway-merge-drl.hf.space
+
 Hypotheses: **H1** a policy trained at one density gets worse on unseen densities,
 **H2** randomizing the density in training reduces that drop, **H3** the TTC shield
 lowers collisions at some cost in speed.
