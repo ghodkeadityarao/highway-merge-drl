@@ -28,6 +28,18 @@ from merge_rl import appdata  # noqa: E402
 from merge_rl import config as C  # noqa: E402
 from merge_rl.registry import BASELINES, RUN_NAME, available_models, load_policy  # noqa: E402
 
+# Hugging Face's free Gradio hardware is ZeroGPU, which refuses to start an app that has no
+# @spaces.GPU function. This app runs on the CPU only and never calls it; the package exists
+# only on Hugging Face, so elsewhere this block does nothing.
+try:
+    import spaces  # noqa: E402
+
+    @spaces.GPU
+    def _zerogpu_placeholder():
+        return 0
+except Exception:
+    pass
+
 IMG_HEIGHT = 420  # same height for every result figure
 LIVE_DIR = C.ROOT / "live_cache"   # rendered clips are written here
 SHIELD_CHOICES = ["off"] + [f"{t:g} s" for t in C.SHIELD_TAUS]
