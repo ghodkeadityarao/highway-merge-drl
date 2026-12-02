@@ -44,7 +44,7 @@ HYPOTHESES = [
                   "heavy (10.0%). Randomizing over 4-13 cars does not help."),
     dict(tag="H3", status="Supported", color="#16a34a",
          claim="The TTC shield lowers collisions but costs speed.",
-         evidence="Collisions drop, and the speed cost is small. Strong agents gain little."),
+         evidence="Collisions drop and the speed cost is small. Strong agents gain nothing clear."),
 ]
 
 FINDINGS = [
@@ -59,8 +59,9 @@ FINDINGS = [
      "Randomized over 4-13 cars: 14.5%. Over 4-18 cars: 9.9%. Biased to heavy within 4-13: 14.0%. "
      "None beat training directly on extreme traffic (5.7%)."),
     ("The shield helps weak drivers most",
-     "The low-trained agent drops from 44.7% to 21.0% collisions at 3 s, costing about 1.4 m/s. For the "
-     "extreme-trained agent it is 5.7% to about 5%, and the gain flattens beyond 1.5-2 s."),
+     "The low-trained agent drops from 44.7% to 21.0% collisions with a 3 s shield, costing about 1.4 m/s. "
+     "For the extreme-trained agent the change is within noise, and in heavy traffic a 3 s shield slightly "
+     "raises its collisions (3.0% to 5.0%)."),
     ("Reward shaping trades speed for safety (medium traffic)",
      "Efficiency reward: 29.1 m/s, 7.3% collisions. Balanced: 26.3 m/s, 2.7%. Safety: 23.6 m/s, 4.3%. "
      "The safety variant is slower without being clearly safer than balanced."),
@@ -78,36 +79,62 @@ LEVELS_NOTE = ("Traffic levels are the number of vehicles in the scene (low 4, m
                "not a claim about typical real traffic.")
 
 _CSS = """<style>
-.rs-wrap{--rs-b:var(--border-color-primary,#d1d5db);--rs-bg:var(--background-fill-secondary,#f9fafb);}
-.rs-h{font-size:1.05rem;font-weight:700;margin:6px 0 10px}
-.rs-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-bottom:18px}
-.rs-card{border:1px solid var(--rs-b);border-left-width:5px;border-radius:10px;padding:12px 14px;background:var(--rs-bg)}
-.rs-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
-.rs-tag{font-weight:800;font-size:1.1rem}
+.rs-wrap{--rs-b:var(--border-color-primary,#d1d5db);--rs-bg:var(--background-fill-secondary,#f9fafb);max-width:1100px}
+.rs-h{font-size:1.1rem;font-weight:700;margin:22px 0 10px}
+.rs-h:first-child{margin-top:4px}
+.rs-sub{font-size:.85rem;opacity:.7;margin:-4px 0 10px}
+.rs-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.rs-card{border:1px solid var(--rs-b);border-top-width:4px;border-radius:10px;padding:14px 16px;background:var(--rs-bg)}
+.rs-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.rs-tag{font-weight:800;font-size:1.15rem}
 .rs-badge{color:#fff;font-size:.72rem;font-weight:700;padding:2px 9px;border-radius:999px}
 .rs-claim{font-weight:600;margin-bottom:6px}
-.rs-text{font-size:.9rem;opacity:.85;line-height:1.4}
-.rs-num{display:inline-flex;width:24px;height:24px;border-radius:50%;background:#2563eb;color:#fff;
- font-size:.8rem;font-weight:700;align-items:center;justify-content:center;margin-right:8px}
-.rs-callout{border:1px dashed var(--rs-b);border-radius:10px;padding:10px 14px;font-size:.9rem;opacity:.85;margin-bottom:18px}
+.rs-text{font-size:.9rem;opacity:.85;line-height:1.45}
+.rs-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.rs-stat{border:1px solid var(--rs-b);border-radius:10px;padding:14px 16px;background:var(--rs-bg);text-align:center}
+.rs-big{font-size:2rem;font-weight:800;line-height:1.1}
+.rs-lab{font-size:.85rem;opacity:.8;margin-top:4px}
+.rs-list{border:1px solid var(--rs-b);border-radius:10px;overflow:hidden}
+.rs-item{display:flex;gap:14px;padding:14px 16px;border-top:1px solid var(--rs-b)}
+.rs-item:first-child{border-top:none}
+.rs-num{flex:none;width:26px;height:26px;border-radius:50%;background:#2563eb;color:#fff;font-size:.8rem;
+ font-weight:700;display:flex;align-items:center;justify-content:center;margin-top:1px}
+.rs-note{font-size:.82rem;opacity:.7;margin-top:14px;line-height:1.4}
+@media (max-width:760px){.rs-grid,.rs-stats{grid-template-columns:1fr 1fr}}
+@media (max-width:480px){.rs-grid,.rs-stats{grid-template-columns:1fr}}
 </style>"""
+
+STATS = [
+    ("67.2%", "Random policy", "#6b7280"),
+    ("13.4%", "IDM/MOBIL (rule-based)", "#6b7280"),
+    ("10.0%", "DQN trained on heavy traffic", "#2563eb"),
+    ("5.7%", "DQN trained on extreme traffic", "#16a34a"),
+]
 
 
 def overview_html():
     cards = "".join(
-        f'<div class="rs-card" style="border-left-color:{h["color"]}">'
+        f'<div class="rs-card" style="border-top-color:{h["color"]}">'
         f'<div class="rs-top"><span class="rs-tag">{h["tag"]}</span>'
         f'<span class="rs-badge" style="background:{h["color"]}">{h["status"]}</span></div>'
         f'<div class="rs-claim">{h["claim"]}</div><div class="rs-text">{h["evidence"]}</div></div>'
         for h in HYPOTHESES)
+    stats = "".join(
+        f'<div class="rs-stat"><div class="rs-big" style="color:{c}">{v}</div><div class="rs-lab">{t}</div></div>'
+        for v, t, c in STATS)
     finds = "".join(
-        f'<div class="rs-card" style="border-left-color:#2563eb"><div class="rs-claim">'
-        f'<span class="rs-num">{i}</span>{t}</div><div class="rs-text">{x}</div></div>'
+        f'<div class="rs-item"><span class="rs-num">{i}</span>'
+        f'<div><div class="rs-claim">{t}</div><div class="rs-text">{x}</div></div></div>'
         for i, (t, x) in enumerate(FINDINGS, 1))
-    return (f'{_CSS}<div class="rs-wrap"><div class="rs-h">Hypotheses</div><div class="rs-grid">{cards}</div>'
-            f'<div class="rs-callout">{LEVELS_NOTE}</div>'
-            f'<div class="rs-h">Key findings (30 trained models, 78,600 test episodes, 5 traffic levels)</div>'
-            f'<div class="rs-grid">{finds}</div></div>')
+    return (f'{_CSS}<div class="rs-wrap">'
+            f'<div class="rs-h">Hypotheses</div><div class="rs-grid">{cards}</div>'
+            f'<div class="rs-h">Collision rate at a glance</div>'
+            f'<div class="rs-sub">Average over five traffic levels (4 to 16 vehicles), shield off. Lower is better.</div>'
+            f'<div class="rs-stats">{stats}</div>'
+            f'<div class="rs-h">Key findings</div>'
+            f'<div class="rs-sub">30 trained models, 78,600 test episodes, 5 traffic levels</div>'
+            f'<div class="rs-list">{finds}</div>'
+            f'<div class="rs-note">{LEVELS_NOTE}</div></div>')
 
 
 TABLE_MD = """Collision rate (%) of each fixed-density agent, by test level, shield off:

@@ -121,7 +121,7 @@ def test_mp4_clip_has_the_right_length(tmp_path):
         pytest.skip("no ffmpeg")
     path, _, result, reveal = render_episode(SimEnv(), policy_idle, 1, None, out_dir=tmp_path, name="v")
     assert str(path).endswith(".mp4") and Path(path).stat().st_size > 1000
-    import imageio_ffmpeg
+    imageio_ffmpeg = pytest.importorskip("imageio_ffmpeg")   # only used to read the clip length
     n, secs = imageio_ffmpeg.count_frames_and_secs(str(path))
     # motion (reveal["end"] seconds) plus the banner frame held for 2.2 s
     assert abs(secs - (reveal["end"] + 2.2)) < 0.3

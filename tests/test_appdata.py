@@ -24,7 +24,9 @@ def test_eval_context_and_sweep(tmp_path):
 
 def test_overview_html_has_all_cards():
     html = appdata.overview_html()
-    assert html.count('class="rs-card"') == len(appdata.HYPOTHESES) + len(appdata.FINDINGS)
+    assert html.count('class="rs-card"') == len(appdata.HYPOTHESES)
+    assert html.count('class="rs-item"') == len(appdata.FINDINGS)
+    assert html.count('class="rs-stat"') == len(appdata.STATS)
     assert "Half supported" in html and "<style>" in html
 
 
