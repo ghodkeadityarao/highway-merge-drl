@@ -10,6 +10,7 @@ To host it permanently see README.md ("Hosting the app").
 import argparse
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -131,6 +132,23 @@ def get_worker():
     return _worker
 
 
+_run_token = 0              # every click starts a new run and thereby ends the one still playing
+_token_lock = threading.Lock()
+
+
+def _new_run():
+    global _run_token
+    with _token_lock:
+        _run_token += 1
+        return _run_token
+
+
+def stop_run():
+    """The Stop button: ends the running episode and clears the view."""
+    _new_run()
+    return shown(None), "", "*Stopped.*"
+
+
 def simulate(method, seed, density, shield_choice, scenario_seed, speed):
     worker = get_worker()
     tau = parse_tau(shield_choice)
@@ -141,6 +159,16 @@ def simulate(method, seed, density, shield_choice, scenario_seed, speed):
            "out_dir": str(LIVE_DIR)}
     context = appdata.eval_context(SUMMARY, method, density, tau)
     bar = appdata.ProgressView()
+    mine = _new_run()
+
+    def alive():
+        return _run_token == mine
+
+    def wait_until(t):
+        """Sleep until time t, but give up at once if a newer click or Stop replaced this run."""
+        while alive() and time.time() < t:
+            time.sleep(min(0.1, max(0.0, t - time.time())))
+        return alive()
 
     def progress():
         # the bar takes the place of the video; without ffmpeg (image viewer) it is text under it
@@ -149,23 +177,34 @@ def simulate(method, seed, density, shield_choice, scenario_seed, speed):
     yield progress()
     last = time.time()
     try:
-        for item in worker.run(job, tick=0.25):
-            if "clip" not in item:
-                bar.update(item)
-                if time.time() - last >= 0.2:       # about five refreshes a second is enough
-                    last = time.time()
-                    yield progress()
-            else:
-                # Start the video, then reveal each decision when its step starts in the video and
-                # the outcome when the motion ends, so nothing is spoiled before it happens.
-                text = summary_md(item["result"])
-                yield shown(item["clip"]), "", "*Playing...*"
-                t0, log, reveal = time.time() + 0.4, item["log"], item["reveal"]
-                for i, t in enumerate(reveal["step_times"]):
-                    time.sleep(max(0.0, t0 + t - time.time()))
-                    yield gr.update(), "\n".join(log[:i + 1]), gr.update()
-                time.sleep(max(0.0, t0 + reveal["end"] - time.time()))
-                yield gr.update(), "\n".join(log), (text + "\n\n" + context) if context else text
+        clip_item = None
+        runner = worker.run(job, tick=0.25)
+        try:
+            for item in runner:
+                if not alive():
+                    return
+                if "clip" not in item:
+                    bar.update(item)
+                    if time.time() - last >= 0.2:       # about five refreshes a second is enough
+                        last = time.time()
+                        yield progress()
+                else:
+                    clip_item = item                    # keep reading: the worker is free only after its last message
+        finally:
+            runner.close()
+        if clip_item is not None and alive():
+            # Start the video, then reveal each decision when its step starts in the video and
+            # the outcome when the motion ends, so nothing is spoiled before it happens.
+            text = summary_md(clip_item["result"])
+            yield shown(clip_item["clip"]), "", "*Playing...*"
+            t0, log, reveal = time.time() + 0.4, clip_item["log"], clip_item["reveal"]
+            for i, t in enumerate(reveal["step_times"]):
+                if not wait_until(t0 + t):
+                    return
+                yield gr.update(), "\n".join(log[:i + 1]), gr.update()
+            if not wait_until(t0 + reveal["end"]):
+                return
+            yield gr.update(), "\n".join(log), (text + "\n\n" + context) if context else text
     except RuntimeError as exc:
         raise gr.Error(f"Simulation failed: {exc}")
 
@@ -204,7 +243,9 @@ def build_app():
                     shield = gr.Radio(SHIELD_CHOICES, value="off", label="TTC shield threshold")
                     scenario = gr.Number(value=C.EVAL_SEED_BASE, precision=0, label="Scenario seed (same seed = same traffic)")
                     speed = gr.Slider(0.25, 3.0, value=1.0, step=0.25, label="Playback speed (1x = real time)")
-                    run = gr.Button("Run episode", variant="primary")
+                    with gr.Row():
+                        run = gr.Button("Run episode", variant="primary", scale=3)
+                        stop = gr.Button("Stop", variant="stop", scale=1)
                 with gr.Column(scale=4):
                     if USE_VIDEO:
                         view = gr.HTML(value="", label="Simulation")
@@ -212,15 +253,18 @@ def build_app():
                         view = gr.Image(label="Simulation", type="filepath", interactive=False)
                     summary = gr.Markdown()
                     log = gr.Textbox(label="Decisions (every step)", lines=8, interactive=False)
+            stop.click(stop_run, None, [view, log, summary])
             method.change(update_seed_choices, method, seed)
-            run.click(simulate, [method, seed, density, shield, scenario, speed], [view, log, summary])
+            run.click(simulate, [method, seed, density, shield, scenario, speed], [view, log, summary],
+                      concurrency_limit=None)   # a new click must start at once, so it can end the old run
 
             def load_example(ex):
                 return (ex["method"], ex["seed"], ex["density"], ex["shield"], ex["scenario"], ex["note"])
 
             for btn, ex in zip(buttons, appdata.EXAMPLES):
                 btn.click(lambda ex=ex: load_example(ex), None, [method, seed, density, shield, scenario, story]) \
-                   .then(simulate, [method, seed, density, shield, scenario, speed], [view, log, summary])
+                   .then(simulate, [method, seed, density, shield, scenario, speed], [view, log, summary],
+                         concurrency_limit=None)
         with gr.Tab("Results"):
             d = results_dir()
             if d is None:

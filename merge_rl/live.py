@@ -1,6 +1,7 @@
 """Helpers for the live simulator: play an episode and render it as one smooth clip."""
 import threading
 import time
+import uuid
 
 from .rollout import iter_episode
 from .shield import ACTION_NAMES
@@ -312,12 +313,17 @@ def _worker_main(in_q, out_q):
         job = in_q.get()
         if job is None:
             return
+        jid = job.get("id")
+
+        def put(item, jid=jid):          # every message says which job it belongs to
+            out_q.put({**item, "_job": jid})
+
         try:
-            for item in (_warm_job(cache) if job.get("warmup") else _play_job(job, cache, emit=out_q.put)):
-                out_q.put(item)
+            for item in (_warm_job(cache) if job.get("warmup") else _play_job(job, cache, emit=put)):
+                put(item)
         except Exception as exc:  # report to the app instead of dying silently
-            out_q.put({"error": repr(exc)})
-        out_q.put(_DONE)
+            put({"error": repr(exc)})
+        put({_DONE: True})
 
 
 class RenderWorker:
@@ -353,6 +359,7 @@ class RenderWorker:
         try:
             if self._proc is None or not self._proc.is_alive():
                 self._start()
+            job = {**job, "id": uuid.uuid4().hex}
             self._in.put(job)
             last = time.monotonic()
             while True:
@@ -366,7 +373,9 @@ class RenderWorker:
                     self._proc = None
                     raise RuntimeError("the simulation process stopped responding")
                 last = time.monotonic()
-                if isinstance(item, str):  # the _DONE marker
+                if item.get("_job") != job["id"]:
+                    continue          # left over from an earlier run that was cut short: never show it
+                if _DONE in item:
                     return
                 if "error" in item:
                     raise RuntimeError(item["error"])
