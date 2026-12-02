@@ -3,7 +3,7 @@
     python scripts/report_tables.py                      # uses results/ in this project
     python scripts/report_tables.py --episodes X.csv ...  # other locations
 
-Writes report/tables/*.tex and report/tables/stats.txt (numbers quoted in the text).
+Writes ../report/tables/*.tex and ../report/tables/stats.txt (outside the repo) (numbers quoted in the text).
 """
 import argparse
 from pathlib import Path
@@ -46,7 +46,7 @@ def write(out, name, text):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--episodes", default=str(ROOT / "results" / "episodes_v2.csv"))
-    ap.add_argument("--out", default=str(ROOT / "report" / "tables"))
+    ap.add_argument("--out", default=str(ROOT.parent / "report" / "tables"))
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)

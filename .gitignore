@@ -15,3 +15,6 @@ results/episodes_*_OLD_*.csv
 report/*.aux
 report/*.log
 report/*.out
+
+# the written report lives outside the repo
+report/
